@@ -147,3 +147,11 @@ Thumbs.db
 
 # Claude Code: personal permission overrides (shared rules live in .claude/settings.json)
 .claude/settings.local.json
+
+# =====================================================
+# Airflow (spec 004) — runtime state, never committed
+# =====================================================
+airflow/.env
+airflow/logs/
+airflow/config/
+airflow/plugins/
