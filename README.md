@@ -168,6 +168,10 @@ docker compose run --rm pipeline python scripts/run_pipeline.py --mode increment
 # Dry-run inspection (no writes)
 docker compose run --rm pipeline python scripts/inspect_incremental_load.py
 
+# Pre-load review queue: flags what to fix in the app before loading,
+# writes data/inspection/preload_review_<ts>.csv, exits 1 if anything blocks the load
+docker compose run --rm pipeline python scripts/inspect_incremental_load.py   --use-silver-watermark --account-filter combined --save --strict
+
 # Tests inside the container
 docker compose run --rm pipeline python -m pytest tests/ -v
 
@@ -305,7 +309,7 @@ scripts/
   migrate.py                  DIY migration runner (apply / status / dry-run / baseline)
   backup.ps1                  Weekly pg_dump + rclone offsite backup to Google Drive
   anonymization_finance_data.py  Anonymized CSV export for Tableau Public
-  inspect_incremental_load.py dry-run inspection (no writes)
+  inspect_incremental_load.py dry-run inspection + pre-load review queue (no writes)
   sql/init/                   Schema DDL — runs automatically on first Postgres container init (owner's private files)
   sql/migrations/             Post-init schema migrations (owner's private files)
 src/
