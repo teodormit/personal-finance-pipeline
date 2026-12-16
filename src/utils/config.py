@@ -70,3 +70,25 @@ def load_account_presets() -> dict:
             f"Expected a 'presets:' mapping — see {EXAMPLE_FILE.name}."
         )
     return presets
+
+
+def load_owners() -> dict:
+    """Return the optional ``owners:`` block (spec 007 review checks).
+
+    Same file resolution as load_account_presets, without the fallback notice.
+    Structure::
+
+        owners:
+          <owner>:
+            accounts: [ ... ]        # account display names
+            cards: [ "1234" ]        # last 4 digits of that owner's cards
+
+    Returns {} when the block is missing, so owner-based checks are skipped.
+    """
+    source = ACCOUNTS_FILE if ACCOUNTS_FILE.exists() else EXAMPLE_FILE
+    if not source.exists():
+        return {}
+    with source.open("r", encoding="utf-8") as fh:
+        data = yaml.safe_load(fh) or {}
+    owners = data.get("owners") if isinstance(data, dict) else None
+    return owners if isinstance(owners, dict) else {}

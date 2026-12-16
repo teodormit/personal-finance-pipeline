@@ -21,6 +21,8 @@ Usage:
     python scripts/inspect_incremental_load.py --from-date 2026-02-01 --to-date 2026-03-01
     python scripts/inspect_incremental_load.py --account-filter bgn_final   # one-time BGN load
     python scripts/inspect_incremental_load.py --save   # persist CSVs to data/inspection/
+    python scripts/inspect_incremental_load.py --use-silver-watermark --account-filter combined --save --strict
+        # pre-load review queue (spec 007): exit 1 on ERROR rows, review CSV with fix hints
 """
 
 import sys
@@ -74,22 +76,21 @@ def _print_df_summary(df: pd.DataFrame, label: str, show_head: int = 5):
         print(df.head(show_head).to_string())
 
 
-def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> None:
-    """Pre-load data-quality gate (capture-and-surface).
+def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> int | None:
+    """Pre-load review queue (spec 007): capture-and-surface.
 
-    Flags are derived ONCE and split into the two lists that match how they're
-    acted on: ERRORS (unmapped / mis-typed income — should be zero, fix before
-    trusting the load) and FOR REVIEW (transfers, refunds, alimony receipts —
-    load fine, the owner just wants eyes on them). The same flagged frame drives
-    both the console summary and the optional review CSV. Scoped to the rows that
-    would actually be inserted (new_mask), checked against silver.category_mapping.
+    Flags come from quality.review_checks.derive_flags, computed ONCE over the
+    rows that would actually be inserted (new_mask), and split by severity:
+    ERRORS (the load would fail or produce wrong data, fix before loading) and
+    FOR REVIEW (known edge cases, the load works). The same flagged frame drives
+    the console summary and the optional review CSV.
+
+    Returns the number of ERROR rows, or None if the checks could not run.
     """
     import difflib
+    from quality.review_checks import ERROR, FLAGS, ReviewContext, derive_flags
+    from utils.config import load_owners
     from utils.db_connector import get_db_connector
-
-    # Flags that mean "fix this" (should be zero); everything else is watchlist.
-    ERROR_FLAGS = {"UNMAPPED_SUBCAT", "INCOME_UNMAPPED_REAL"}
-    REVIEW_FLAG_ORDER = ("TRANSFER", "INCOME_NON_INCOME_REFUND", "ALIMENTS_INCOME")
 
     df = silver_df.loc[new_mask].copy()
 
@@ -99,7 +100,7 @@ def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> Non
     print(f"Rows that would be inserted: {len(df)}")
     if df.empty:
         print("  Nothing new to load — no checks to run.")
-        return
+        return 0
     print(f"Type split: {df['transaction_type'].value_counts().to_dict()}")
 
     try:
@@ -108,9 +109,22 @@ def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> Non
             cur = conn.cursor()
             cur.execute("SELECT subcategory, category, classification FROM silver.category_mapping")
             mapping = {r[0]: (r[1], r[2]) for r in cur.fetchall()}
+            cur.execute(
+                "SELECT source_record_id, transaction_hash FROM silver.transactions "
+                "WHERE source_record_id IS NOT NULL"
+            )
+            record_hashes: dict[str, set] = {}
+            for rid, h in cur.fetchall():
+                record_hashes.setdefault(rid, set()).add(h)
     except Exception as e:
-        print(f"  Could not load category_mapping ({e}) — skipping DQ checks.")
-        return
+        print(f"  Could not load lookups from silver ({e}) — skipping DQ checks.")
+        return None
+
+    owners = load_owners()
+    if not owners:
+        print("  (no 'owners:' block in config/accounts.yaml — CROSS_OWNER_CARD check skipped)")
+    ctx = ReviewContext(mapping=mapping, silver_record_hashes=record_hashes, owners=owners)
+
     keys = list(mapping)
     keyset = set(keys)
     suggestions = {
@@ -119,48 +133,43 @@ def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> Non
     }
 
     # ---- derive flags ONCE; every section below reads from this ----
-    def _flags_for(row):
-        f = []
-        sc = row["subcategory"]
-        cat = mapping.get(sc, (None, None))[0]
-        if sc not in keyset:
-            f.append("UNMAPPED_SUBCAT")
-        if sc in ("Transfer", "Transfer, withdraw"):
-            f.append("TRANSFER")
-        if row["transaction_type"] == "INCOME":
-            if sc == "Aliments":                      # genuine alimony/support receipt
-                f.append("ALIMENTS_INCOME")
-            if cat is None:
-                f.append("INCOME_UNMAPPED_REAL")
-            elif cat != "Income":                     # Child Support, reimbursements -> REFUND
-                f.append("INCOME_NON_INCOME_REFUND")
-        return f
-
-    df["flag_list"] = df.apply(_flags_for, axis=1)
-    df["flags"] = df["flag_list"].map(",".join)
+    df = derive_flags(df, ctx)
     flagged = df[df["flags"] != ""].copy()
-    is_error = flagged["flag_list"].map(lambda fs: any(x in ERROR_FLAGS for x in fs))
-    errors, review = flagged[is_error], flagged[~is_error]
+    errors = flagged[flagged["severity"] == ERROR]
+    review = flagged[flagged["severity"] != ERROR]
+
+    def _rows_with(frame, flag):
+        return frame[frame["flag_list"].map(lambda fs: flag in fs)]
 
     # ---- ERRORS: should be zero ----
-    print(f"\nERRORS (fix before trusting this load): {len(errors)}")
+    print(f"\nERRORS (fix before loading): {len(errors)}")
     if errors.empty:
-        print("    none — every subcategory resolves and income is correctly typed.")
-    else:
-        for s in sorted({x for x in errors["subcategory"] if x not in keyset}):
-            n = int((errors["subcategory"] == s).sum())
-            g = suggestions.get(s, "")
-            hint = f"did you mean '{g}'?" if g else "no close match — possibly a new concept"
-            print(f"    - {s!r} ({n} rows)  ->  {hint}")
-        print("    >> add a row to silver.category_mapping (migration) so these resolve.")
+        print("    none.")
+    for flag, (sev, hint) in FLAGS.items():
+        rows_f = _rows_with(errors, flag)
+        if sev != ERROR or rows_f.empty:
+            continue
+        print(f"    {flag}: {len(rows_f)}  ->  {hint}")
+        if flag == "UNMAPPED_SUBCAT":
+            for s in sorted(set(rows_f["subcategory"])):
+                n = int((rows_f["subcategory"] == s).sum())
+                g = suggestions.get(s, "")
+                guess = f"did you mean '{g}'?" if g else "no close match — possibly a new concept"
+                print(f"        - {s!r} ({n} rows)  ->  {guess}")
+        elif flag == "HASH_COLLISION_IN_BATCH":
+            for _, r in rows_f.sort_values("transaction_date").iterrows():
+                print(f"        - {r['transaction_date']}  {r['amount']:>9}  {r['subcategory']}  "
+                      f"{r['account_name']}  {str(r.get('description') or '')[:40]!r}")
 
-    # ---- FOR REVIEW: expected edge cases, load is fine ----
-    print(f"\nFOR REVIEW (expected edge cases, load is fine): {len(review)}")
-    for flag in REVIEW_FLAG_ORDER:
-        rows_f = review[review["flag_list"].map(lambda fs, ff=flag: ff in fs)]
+    # ---- FOR REVIEW: expected edge cases, the load works ----
+    print(f"\nFOR REVIEW (known edge cases, the load works): {len(review)}")
+    for flag, (sev, hint) in FLAGS.items():
+        if sev == ERROR:
+            continue
+        rows_f = _rows_with(review, flag)
         extra = f"  (net {rows_f['amount'].sum():.2f})" if flag == "TRANSFER" and len(rows_f) else ""
-        print(f"    {flag}: {len(rows_f)}{extra}")
-        if flag != "TRANSFER":
+        print(f"    {flag}: {len(rows_f)}{extra}" + (f"  ->  {hint}" if hint and len(rows_f) else ""))
+        if flag in ("INCOME_NON_INCOME_REFUND", "ALIMENTS_INCOME"):
             for s, c in rows_f["subcategory"].value_counts().items():
                 print(f"        {s!r}: {c}")
 
@@ -170,19 +179,21 @@ def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> Non
         flagged["current_category"] = flagged["subcategory"].map(
             lambda s: mapping.get(s, ("<UNMAPPED>", None))[0]
         )
+        flagged["severity_rank"] = (flagged["severity"] != ERROR).astype(int)
         cols = [
-            "flags", "transaction_date", "transaction_type", "amount",
+            "severity", "flags", "fix_hint", "transaction_date", "transaction_type", "amount",
             "subcategory", "suggested_mapping", "current_category",
-            "account_name", "payee", "description",
+            "account_name", "payee", "description", "source_record_id",
         ]
-        out = flagged[[c for c in cols if c in flagged.columns]].sort_values(
-            ["flags", "transaction_date"]
-        )
+        out = flagged.sort_values(["severity_rank", "flags", "transaction_date"])
+        out = out[[c for c in cols if c in out.columns]]
         save_path.mkdir(parents=True, exist_ok=True)
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        review_path = save_path / f"preload_dq_review_{ts}.csv"
+        review_path = save_path / f"preload_review_{ts}.csv"
         out.to_csv(review_path, index=False, encoding="utf-8-sig")
         print(f"\n  Saved review file ({len(out)} rows): {review_path}")
+
+    return len(errors)
 
 
 def main():
@@ -208,6 +219,11 @@ def main():
         help="Account filter preset (default: eur). Presets are defined in config/accounts.yaml.",
     )
     parser.add_argument("--save", action="store_true", help="Save each stage to CSV in data/inspection/")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit 1 if the pre-load review finds ERROR rows, 2 if the checks could not run",
+    )
     args = parser.parse_args()
 
     batch_id = uuid.uuid4()
@@ -380,6 +396,7 @@ def main():
     _print_df_summary(silver_df, "STAGE 5: SILVER PREP (silver.transactions)")
 
     # Dedup check against live DB
+    dq_errors = None
     try:
         from utils.db_connector import get_db_connector
         db = get_db_connector()
@@ -402,7 +419,7 @@ def main():
             print(f"\n  Duplicate hashes: {dup_hashes}")
 
         # Pre-load data-quality gate (scoped to the rows that would insert)
-        _preload_dq_report(silver_df, new_mask, save_path=(output_dir if args.save else None))
+        dq_errors = _preload_dq_report(silver_df, new_mask, save_path=(output_dir if args.save else None))
     except Exception as e:
         print(f"\n  Could not check dedup against DB: {e}")
 
@@ -426,6 +443,14 @@ def main():
     print(f"\n{SEPARATOR}")
     print("  DRY RUN COMPLETE - no data was written to the database")
     print(SEPARATOR)
+
+    if args.strict:
+        if dq_errors is None:
+            print("STRICT: pre-load checks did not run — exit 2")
+            sys.exit(2)
+        if dq_errors > 0:
+            print(f"STRICT: {dq_errors} ERROR row(s) — fix them before loading — exit 1")
+            sys.exit(1)
 
 
 if __name__ == "__main__":
