@@ -47,6 +47,24 @@ python scripts/run_pipeline.py --refresh-gold save-potential
 python scripts/run_pipeline.py --refresh-gold both
 ```
 
+## Records Edited in the App After Loading
+Silver dedups on a hash of date + amount + category + note, so an edited record would load as a second row. Use the same month window in every step.
+
+1. Dry run: the `RECORD_ALREADY_IN_SILVER` rows in the review CSV are the edited records (take their `source_record_id`).
+   ```bash
+   python scripts/inspect_incremental_load.py --from-date 2026-11-01 --to-date 2026-12-01 --account-filter combined --save
+   ```
+2. Delete the old versions (the audit trigger keeps them in `metadata.transaction_audit`):
+   ```sql
+   DELETE FROM silver.transactions WHERE source_record_id IN ('...', '...');
+   ```
+3. Load the same window. Unchanged rows are skipped; gold is rebuilt automatically.
+   ```bash
+   python scripts/run_pipeline.py --mode incremental --from-date 2026-11-01 --to-date 2026-12-01 --account-filter combined
+   ```
+
+If step 3 fails, re-run it; until then the edited records are missing from silver.
+
 ## When to Use Manual Gold Refresh
 - Category/classification remapping after historical rows already exist
 - Score formula updates

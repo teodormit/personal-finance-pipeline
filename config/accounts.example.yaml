@@ -54,3 +54,25 @@ presets:
       - "Partner - Cash"
       - "Partner - Revolut - EUR"
     account_end_dates: {}
+
+# -----------------------------------------------------------------------------
+# Optional: owners (spec 007 pre-load review checks). Each owner lists their
+# accounts and the last 4 digits of their payment cards. Used to flag a row
+# paid with one owner's card but recorded in the other owner's account.
+# Leave it out and the card check is skipped.
+# -----------------------------------------------------------------------------
+owners:
+  me:
+    accounts:
+      - "My Bank - Main EUR"
+      - "Cash EUR"
+      - "Cash EUR - Me"
+      - "Revolut - Me - EUR"
+      - "Mobile Pay"
+    cards: ["1111"]
+  partner:
+    accounts:
+      - "Partner - My Bank EUR"
+      - "Partner - Cash"
+      - "Partner - Revolut - EUR"
+    cards: ["2222"]
