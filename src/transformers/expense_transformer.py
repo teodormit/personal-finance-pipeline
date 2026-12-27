@@ -69,6 +69,44 @@ class ExpenseTransformer:
         ('Aliments (Financial expenses)', 'EXPENSE'): 'Child Support',
         ('Aliments (Financial expenses)', 'INCOME'): 'Child Support',
     }
+
+    # The warehouse owns its subcategory names (spec 009). BudgetBakers renames
+    # categories now and then (in May 2026 it replaced the names AND the ids),
+    # so each app spelling is translated here, before the hash is built: a
+    # rename then changes neither the hash nor the history gold scores against.
+    # Rule: keep the spelling silver already holds; if it holds both, the older
+    # one (it carries the file-imported rows, which have no app id).
+    # When the dry run flags a new spelling as UNMAPPED_SUBCAT, add it here.
+    SUBCATEGORY_ALIASES = {
+        # app spelling                  warehouse spelling
+        'Bar cafe':                     'Bar, cafe',
+        'Books, audio, subscription':   'Books, audio, subscriptions',
+        'Charges, fees':                'Charges, Fees',
+        'Drugstore':                    'Drug-store, chemist',
+        'Dues, grants':                 'Dues & grants',
+        'Education & development':      'Education, development',
+        'Electronics & accessories':    'Electronics, accessories',
+        'Energy & utilities':           'Energy, utilities',
+        'Gifts & joy':                  'Gifts, joy',
+        'Health & beauty':              'Health and beauty',
+        'Health care & doctor':         'Health care, doctor',
+        'Holidays, trips, hotels':      'Holiday, trips, hotels',
+        'Home & garden':                'Home, garden',
+        'Interest, dividends':          'Interests, dividends',
+        'Jewels & accessories':         'Jewels, accessories',
+        'Maintenance & repairs':        'Maintenance, repairs',
+        'Others':                       'Other',
+        'Pets & animals':               'Pets, animals',
+        'Phone, cell phones':           'Phone, cell phone',
+        'Stationery & tools':           'Stationary, tools',
+        'Tv, streaming':                'TV, Streaming',
+        'Unknown expense':              'Unknown Expense',
+        'Wellness & beauty':            'Wellness, beauty',
+        # silver holds only the newer spelling of these
+        'Financial investments':        'Fin. investments',
+        'Rental income':                'Rental, income',
+        'Бизнес пътувания':             'Business trips',
+    }
     
     def __init__(self):
         """
@@ -345,9 +383,15 @@ class ExpenseTransformer:
         
         df['transaction_type'] = df['type'].str.lower().map(type_map)
 
-        # Restore canonical subcategory labels for known app-side renames.
-        # Type-scoped: only rewrites rows matching both the label and direction.
         if 'subcategory' in df.columns:
+            # App spellings -> warehouse subcategory names (any type).
+            aliased = df['subcategory'].isin(self.SUBCATEGORY_ALIASES.keys())
+            if aliased.any():
+                df['subcategory'] = df['subcategory'].replace(self.SUBCATEGORY_ALIASES)
+                print(f"  Translated {aliased.sum()} app spellings to warehouse subcategory names")
+
+            # Restore canonical subcategory labels for known app-side renames.
+            # Type-scoped: only rewrites rows matching both the label and direction.
             for (app_label, txn_type), canonical in self.SUBCATEGORY_RENAMES.items():
                 mask = (df['subcategory'] == app_label) & (df['transaction_type'] == txn_type)
                 if mask.any():
