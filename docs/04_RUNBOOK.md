@@ -103,10 +103,15 @@ The flag is REVIEW: it does not block a `--strict` load.
 ## Backup & Offsite Copy
 
 ### What runs automatically
-`scripts/backup.ps1` is registered in Windows Task Scheduler (weekly). Each run:
-1. `pg_dump` inside the Postgres container → custom-format `.dump` file in `backups/`
-2. Uploads the dump to Google Drive via rclone (`gdrive:Finance Backups/`)
-3. Purges local dumps older than 45 days
+`scripts/backup.ps1` runs after every successful load (`run_pipeline.py`, host only; spec 011) and weekly from Windows Task Scheduler (Sunday 21:00, only if you are logged on and Docker is running). Each run:
+1. `pg_dump` inside the Postgres container → custom-format `.dump` file in `backups/` (one per day; a second run the same day overwrites it)
+2. Uploads the dump to Google Drive via rclone (`gdrive:Finance Warehouse Backups/`)
+3. Purges local dumps older than 45 days, including manual `*_pre_*` safety dumps
+
+If the post-load backup fails, the load stays committed and `run_pipeline.py` prints a `[BACKUP] FAILED` banner.
+
+### Proving a backup restores
+`python scripts/check.py --tier 3` restores the newest dump in `backups/` into a throwaway Postgres and checks it: silver has rows, gold matches silver, no gold orphans, one row per app id, run and migration logs present. It only reads the dump file. A plain `python scripts/check.py` runs it too, after the code tiers.
 
 Run manually at any time:
 ```powershell

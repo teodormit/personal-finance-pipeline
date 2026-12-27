@@ -17,6 +17,8 @@ Gold-only full refresh (skips extract/silver, recomputes gold):
 """
 
 import argparse
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -25,6 +27,29 @@ _project_root = Path(__file__).resolve().parent.parent
 _src_path = _project_root / "src"
 if str(_src_path) not in sys.path:
     sys.path.insert(0, str(_src_path))
+
+
+def _backup_after_load() -> None:
+    """Back up the warehouse after a successful load (spec 011).
+
+    The data only changes when we load, so this is when a backup is due.
+    scripts/backup.ps1 dumps, copies to Google Drive and prunes old dumps.
+    A failure does not undo the load, but it must not be silent.
+    """
+    script = Path(__file__).resolve().parent / "backup.ps1"
+    if sys.platform != "win32" or shutil.which("powershell") is None:
+        print("\n[BACKUP] Skipped: backup.ps1 needs Windows PowerShell on the host. "
+              "Run it by hand after this load.")
+        return
+    print("\n[BACKUP] Backing up the warehouse...", flush=True)
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    )
+    if result.returncode != 0:
+        print("\n" + "!" * 70)
+        print("[BACKUP] FAILED: the load is committed but NOT backed up.")
+        print("         Fix the cause, then run: powershell -File scripts/backup.ps1")
+        print("!" * 70)
 
 
 def _preflight_db_check():
@@ -194,6 +219,8 @@ Examples:
         )
         success = loader.load()
 
+    if success:
+        _backup_after_load()
     sys.exit(0 if success else 1)
 
 

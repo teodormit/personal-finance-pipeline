@@ -1,14 +1,18 @@
 """
 check — deterministic grader for this repo (spec 001).
 
-  python scripts/check.py            # Tier 1 then Tier 2; exit 0 only if both pass
+  python scripts/check.py            # Tier 1, Tier 2, then Tier 3 if a backup exists
   python scripts/check.py --tier 1   # fast path: no database
+  python scripts/check.py --tier 3   # restore drill only
   python scripts/check.py --keep     # leave the scratch container up for debugging
 
 Tier 1: compileall + unit tests with the DB forced unreachable.
 Tier 2: throwaway Postgres (scripts/scratch_db.py) → blueprint → sentinel →
         pipeline invariants (tests/scratch) + the live-DB integration modules,
         all pointed at the scratch DB. Integration tests must PASS, not skip.
+Tier 3: restore drill (spec 011). Restores the newest dump in backups/ into a
+        throwaway Postgres and checks the restored warehouse is whole. Only
+        reads the dump file; skipped when there is none (CI).
 
 xfail is allowed; XPASS (strict) and any non-xfail skip in Tier 2 fail the check.
 This script never imports src/ — every src/ import happens in a pytest
@@ -43,6 +47,7 @@ from scratch_db import (  # noqa: E402
     apply_blueprint,
     assert_scratch_target,
     remove_scratch,
+    restore_dump,
     start_scratch,
     write_sentinel,
 )
@@ -52,6 +57,28 @@ TIER2_TARGETS = [
     "tests/test_base_loader_integration.py",
     "tests/test_transaction_audit.py",
 ]
+
+
+BACKUP_DIR = ROOT / "backups"
+# What a usable backup must hold: name -> SQL returning one boolean.
+RESTORE_INVARIANTS = {
+    "silver has rows": "SELECT count(*) > 0 FROM silver.transactions",
+    "gold matches silver expenses": """
+        SELECT (SELECT count(*) FROM gold.transaction_notability)
+             = (SELECT count(*) FROM silver.transactions WHERE transaction_type = 'EXPENSE')
+           AND (SELECT count(*) FROM gold.transaction_save_potential)
+             = (SELECT count(*) FROM silver.transactions WHERE transaction_type = 'EXPENSE')""",
+    "no gold orphans": """
+        SELECT NOT EXISTS (SELECT 1 FROM gold.transaction_notability g
+                           WHERE NOT EXISTS (SELECT 1 FROM silver.transactions s
+                                             WHERE s.transaction_hash = g.transaction_hash))""",
+    "one row per app id": """
+        SELECT NOT EXISTS (SELECT 1 FROM silver.transactions WHERE source_record_id IS NOT NULL
+                           GROUP BY source_record_id HAVING count(*) > 1)""",
+    "audit and run logs present": """
+        SELECT (SELECT count(*) FROM metadata.pipeline_runs) > 0
+           AND (SELECT count(*) FROM metadata.schema_migrations) > 0""",
+}
 
 
 @dataclass
@@ -173,6 +200,52 @@ def tier2(keep: bool) -> TierResult:
     return res
 
 
+def tier3(dump: Path, keep: bool) -> TierResult:
+    res = TierResult("Tier 3 (restore drill)")
+    t0 = time.monotonic()
+    scratch = None
+    age_days = (time.time() - dump.stat().st_mtime) / 86400
+    print(f"\n[check] restore drill: {dump.name} ({age_days:.1f} days old)", flush=True)
+    try:
+        scratch = start_scratch()
+        restore_dump(scratch, dump)
+        conn = scratch.connect()
+        try:
+            cur = conn.cursor()
+            passed = 0
+            for name, query in RESTORE_INVARIANTS.items():
+                cur.execute(query)
+                if cur.fetchone()[0]:
+                    passed += 1
+                else:
+                    res.problems.append(f"restored backup fails: {name}")
+            cur.execute(
+                "SELECT (SELECT count(*) FROM silver.transactions),"
+                " (SELECT max(transaction_date) FROM silver.transactions),"
+                " (SELECT max(filename) FROM metadata.schema_migrations)"
+            )
+            rows, last_date, last_migration = cur.fetchone()
+            print(f"[check] restored: {rows:,} silver rows through {last_date}, "
+                  f"latest migration {last_migration}", flush=True)
+        finally:
+            conn.close()
+        res.counts = {"passed": passed, "failed": len(res.problems)}
+        res.ok = not res.problems
+    except Exception as e:
+        res.ok = False
+        res.problems.append(f"restore error: {type(e).__name__}: {e}")
+    finally:
+        if scratch is not None and not keep:
+            remove_scratch(scratch)
+    res.duration = time.monotonic() - t0
+    return res
+
+
+def _newest_dump() -> Path | None:
+    dumps = sorted(BACKUP_DIR.glob("*.dump"), key=lambda p: p.stat().st_mtime)
+    return dumps[-1] if dumps else None
+
+
 def _summary(results: list[TierResult], total: float) -> None:
     print("\n" + "=" * 70)
     print("CHECK SUMMARY")
@@ -200,7 +273,7 @@ def _summary(results: list[TierResult], total: float) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Deterministic repo check (spec 001)")
-    parser.add_argument("--tier", choices=["1", "2", "all"], default="all")
+    parser.add_argument("--tier", choices=["1", "2", "3", "all"], default="all")
     parser.add_argument("--keep", action="store_true", help="leave the scratch container running")
     args = parser.parse_args()
 
@@ -212,6 +285,12 @@ def main() -> int:
         results.append(tier2(args.keep))
     elif args.tier == "all":
         print("\n[check] Tier 1 failed — skipping Tier 2.")
+    if args.tier in ("3", "all"):
+        dump = _newest_dump()
+        if dump is not None:
+            results.append(tier3(dump, args.keep))
+        else:
+            print(f"\n[check] no dump in {BACKUP_DIR} — restore drill skipped.")
     _summary(results, time.monotonic() - t0)
     return 0 if results and all(r.ok for r in results) else 1
 
