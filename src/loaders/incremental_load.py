@@ -1,7 +1,7 @@
 """
 Incremental Data Load Script
-Loads only new transactions without truncating silver.
-Uses transaction_hash for deduplication.
+Loads new transactions without truncating silver, and updates records that
+were edited in the app since they were loaded (see `_load_silver`).
 """
 
 import argparse
@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 import pandas as pd
+from psycopg2.extras import execute_batch
 
 _src_root = Path(__file__).resolve().parent.parent
 if str(_src_root) not in sys.path:
@@ -30,7 +31,7 @@ PRESET_CHOICES = sorted(ACCOUNT_FILTER_PRESETS)
 
 
 class IncrementalDataLoader(BaseLoader):
-    """Append-only loader. Dedupes against silver.transactions by transaction_hash."""
+    """Inserts new records into silver and updates records edited in the app."""
 
     header_text = "PERSONAL FINANCE PIPELINE - INCREMENTAL LOAD"
     summary_text = "INCREMENTAL LOAD COMPLETE"
@@ -119,21 +120,38 @@ class IncrementalDataLoader(BaseLoader):
         return apply_account_filter(df, self.account_filter)
 
     # ------------------------------------------------------------------ #
-    # Silver load: dedupe by hash
+    # Silver load: insert new records, update edited ones (spec 008)
     # ------------------------------------------------------------------ #
+    # Record identity — three columns, three jobs:
+    #   transaction_id    the warehouse's own key; a row keeps it for life.
+    #   source_record_id  the app's id; recognises a record we loaded before.
+    #   transaction_hash  a fingerprint of the content (date, amount,
+    #                     subcategory, note); it changes when the record is
+    #                     edited, and is the only match for rows without an
+    #                     app id (file imports, or if the app drops its ids).
+    # Each incoming row is one of:
+    #   hash already in silver               -> unchanged, skip
+    #   app id in silver, hash is not        -> edited in the app, update that row
+    #   neither                              -> new, insert
     def _load_silver(self, df: pd.DataFrame, conn) -> None:
-        print("\n[LOAD SILVER] Inserting new records to silver.transactions...")
+        print("\n[LOAD SILVER] Loading records into silver.transactions...")
 
         cursor = conn.cursor()
-        cursor.execute("SELECT transaction_hash FROM silver.transactions")
-        existing_hashes = {row[0] for row in cursor.fetchall()}
+        cursor.execute("SELECT transaction_hash, source_record_id FROM silver.transactions")
+        silver_keys = cursor.fetchall()
+        existing_hashes = {h for h, _ in silver_keys}
+        existing_records = {rid for _, rid in silver_keys if rid is not None}
 
-        new_df = df[~df["transaction_hash"].isin(existing_hashes)].copy()
-        skipped = len(df) - len(new_df)
-        self.run_stats["rows_skipped_duplicates"] = skipped
+        record_ids = df.get("source_record_id", pd.Series(None, index=df.index, dtype=object))
+        unchanged = df["transaction_hash"].isin(existing_hashes)
+        edited = ~unchanged & record_ids.isin(existing_records)
+        new_df = df[~unchanged & ~edited].copy()
+
+        self.run_stats["rows_skipped_duplicates"] = int(unchanged.sum())
+        updated = self._update_edited_records(df[edited], conn)
 
         if len(new_df) == 0:
-            print(f"  All {len(df)} records already exist (duplicates). Skipped.")
+            print(f"  No new records ({updated:,} updated, {int(unchanged.sum()):,} unchanged).")
             self.run_stats["rows_loaded_silver"] = 0
             self._new_expense_hashes = set()
             return
@@ -149,7 +167,47 @@ class IncrementalDataLoader(BaseLoader):
         silver_df = self._prepare_silver_df(new_df)
         rows = self._bulk_insert(silver_df, "silver", "transactions", conn)
         self.run_stats["rows_loaded_silver"] = rows
-        print(f"  Inserted {rows:,} new rows (skipped {skipped:,} duplicates)")
+        print(
+            f"  Inserted {rows:,} new rows, updated {updated:,} edited, "
+            f"skipped {int(unchanged.sum()):,} unchanged"
+        )
+
+    def _update_edited_records(self, edited_df: pd.DataFrame, conn) -> int:
+        """Overwrite each edited record's silver row with its current version. Added in spec 008 27.12.2026.
+
+        The row keeps its transaction_id. Pipeline writes normally skip the
+        audit log, but an edit is a correction worth keeping, so the log is
+        switched on for these UPDATEs: the old values land in
+        metadata.transaction_audit. category, classification and income_type
+        are cleared here and refilled from the new subcategory by
+        _update_category_mapping, later in the same transaction.
+        """
+        if edited_df.empty:
+            return 0
+
+        silver_df = self._prepare_silver_df(edited_df).drop(
+            columns=["created_at", "created_by", "source_raw_id", "classification"],
+            errors="ignore",
+        )
+        columns = [c for c in silver_df.columns if c != "source_record_id"]
+        set_clause = ", ".join(f'"{c}" = %s' for c in columns)
+        query = (
+            f"UPDATE silver.transactions SET {set_clause}, "
+            "category = NULL, classification = NULL, income_type = NULL "
+            "WHERE source_record_id = %s"
+        )
+        values = silver_df[columns + ["source_record_id"]].values.tolist()
+
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT set_config('audit.suppress', 'off', true), "
+            "set_config('audit.actor', %s, true), "
+            "set_config('audit.reason', 'edited in the app; reloaded', true)",
+            (self.created_by,),
+        )
+        execute_batch(cursor, query, values, page_size=1000)
+        cursor.execute("SELECT set_config('audit.suppress', 'on', true)")
+        return len(values)
 
     # ------------------------------------------------------------------ #
     # Gold refresh: always a full rebuild (spec 002)

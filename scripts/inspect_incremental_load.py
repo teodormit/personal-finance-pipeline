@@ -411,7 +411,7 @@ def main():
         print(f"\n--- Deduplication Report (vs live silver table) ---")
         print(f"  Existing silver rows:    {len(existing):,}")
         print(f"  Incoming batch rows:     {len(silver_df):,}")
-        print(f"  NEW (would insert):      {new_count:,}")
+        print(f"  NEW or EDITED:           {new_count:,}  (edited rows update in place: RECORD_ALREADY_IN_SILVER)")
         print(f"  DUPLICATES (would skip): {dup_count:,}")
 
         if dup_count > 0 and dup_count <= 10:

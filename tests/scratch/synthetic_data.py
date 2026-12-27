@@ -14,6 +14,8 @@ Batches (see spec 001, Design §7):
      → save-potential month_txn_count drift), one LATE-dated Bar, cafe row
      before A's later Bar, cafe rows (notability baseline drift), one Fuel row.
   C  in-batch collision: two identical rows (same date/amount/subcategory/empty note).
+  D1/D2  record identity (spec 008): two rows with app ids; D2 is the same two
+     records after one was recategorised in the app (Groceries -> Bar, cafe).
 """
 
 from __future__ import annotations
@@ -87,14 +89,29 @@ def batch_c() -> list[dict]:
     return [dict(dup), dict(dup)]
 
 
+EDITED_RECORD_ID = "synth-rec-1"
+EDITED_FROM, EDITED_TO = "Groceries", "Bar, cafe"
+
+
+def batch_edit(subcategory: str) -> list[dict]:
+    return [
+        {**_row("2025-03-12", subcategory, -31.40, note="d-edited"), "source_record_id": EDITED_RECORD_ID},
+        {**_row("2025-03-13", "Fuel", -52.10, note="d-unchanged"), "source_record_id": "synth-rec-2"},
+    ]
+
+
 def write_batches(out_dir: Path) -> dict[str, Path]:
-    """Write A, B, C as CSV into out_dir (must be outside the repo). Returns paths."""
+    """Write the batches as CSV into out_dir (must be outside the repo). Returns paths."""
     rng = random.Random(SEED)
-    batches = {"A": batch_a(rng), "B": batch_b(rng), "C": batch_c()}
+    batches = {
+        "A": batch_a(rng), "B": batch_b(rng), "C": batch_c(),
+        "D1": batch_edit(EDITED_FROM), "D2": batch_edit(EDITED_TO),
+    }
     paths = {}
     for name, rows in batches.items():
         p = out_dir / f"batch_{name}.csv"
-        pd.DataFrame(rows, columns=COLUMNS).to_csv(p, index=False)
+        columns = COLUMNS + (["source_record_id"] if name.startswith("D") else [])
+        pd.DataFrame(rows, columns=columns).to_csv(p, index=False)
         paths[name] = p
     return paths
 

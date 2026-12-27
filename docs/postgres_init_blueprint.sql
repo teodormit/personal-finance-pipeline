@@ -202,8 +202,8 @@ INSERT INTO silver.category_mapping (subcategory, category, classification) VALU
 ON CONFLICT (subcategory) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS silver.transactions (
-    transaction_id       BIGSERIAL PRIMARY KEY,
-    transaction_hash     VARCHAR(64) UNIQUE NOT NULL,            -- SHA-256(date|amount|subcategory|description)
+    transaction_id       BIGSERIAL PRIMARY KEY,                  -- warehouse key; a row keeps it for life (spec 008)
+    transaction_hash     VARCHAR(64) UNIQUE NOT NULL,            -- SHA-256(date|amount|subcategory|description); changes when the record is edited
     transaction_date     DATE        NOT NULL,
     transaction_type     VARCHAR(50) NOT NULL CHECK (transaction_type IN ('EXPENSE', 'INCOME')),
 
@@ -220,7 +220,7 @@ CREATE TABLE IF NOT EXISTS silver.transactions (
     amount_abs_bgn       NUMERIC(12, 2),
 
     -- Source identifiers (NULL for CSV imports)
-    source_record_id     VARCHAR(64),
+    source_record_id     VARCHAR(64),                            -- app record id; matches edited records (unique index below)
     category_id          VARCHAR(64),
 
     description          TEXT,
@@ -255,6 +255,8 @@ CREATE TABLE IF NOT EXISTS silver.transactions (
 
 CREATE INDEX IF NOT EXISTS idx_silver_date ON silver.transactions(transaction_date DESC);
 CREATE INDEX IF NOT EXISTS idx_silver_hash ON silver.transactions(transaction_hash);
+-- One row per app record (spec 008, migration 011); rows without an app id are not constrained.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_silver_source_record_id ON silver.transactions(source_record_id) WHERE source_record_id IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
 -- 5. Gold - transaction-level intelligence (scores upserted by transformers)
@@ -332,7 +334,7 @@ CREATE TABLE IF NOT EXISTS metadata.pipeline_runs (
 CREATE TABLE IF NOT EXISTS metadata.transaction_audit (
     audit_id          BIGSERIAL PRIMARY KEY,
     transaction_id    BIGINT      NOT NULL,                       -- silver id at change time; not stable across a full rebuild
-    transaction_hash  VARCHAR(64) NOT NULL,                       -- stable business key; follow a row across its lifetime
+    transaction_hash  VARCHAR(64) NOT NULL,                       -- hash at change time; an edit changes it, so follow a row by transaction_id
     change_timestamp  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
     change_type       VARCHAR(10) NOT NULL CHECK (change_type IN ('UPDATE', 'DELETE')),
     changed_fields    TEXT[],                                     -- columns whose value changed (UPDATE only)
