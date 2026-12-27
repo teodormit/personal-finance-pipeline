@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 import pytest
 
 from synthetic_data import (
+    EDITED_FROM,
+    EDITED_RECORD_ID,
+    EDITED_TO,
     MAPPED_SUBCATEGORIES,
     TRANSFER_NOTE,
     UNMAPPED_SUBCATEGORY,
@@ -397,3 +400,64 @@ def test_i11_rebuild_removes_orphans(db, state, collision_run):
             f"{t}: orphan for deleted silver row survived the rebuild"
         )
         assert _scalar(db, f"SELECT COUNT(*) FROM {t}") == _scalar(db, COUNT_SQL["silver_expense"])
+
+
+# --------------------------------------------------------------------------- #
+# I12 record identity (spec 008): a record edited in the app updates its row.
+# D1 loads two records with app ids; D2 is the same records after one was
+# recategorised. Same row (transaction_id), new content, old values audited.
+# --------------------------------------------------------------------------- #
+@pytest.fixture(scope="module")
+def edit_runs(db, state) -> dict:
+    from loaders.incremental_load import IncrementalDataLoader
+
+    def load(label):
+        return _run_load(
+            db, label,
+            IncrementalDataLoader(source="file", file_path=str(state.paths[label]), account_filter="all"),
+        )
+
+    d1 = load("D1")
+    id_before = _scalar(
+        db, "SELECT transaction_id FROM silver.transactions WHERE source_record_id = %s", (EDITED_RECORD_ID,)
+    )
+    return {"D1": d1, "D2": load("D2"), "id_before": id_before}
+
+
+def test_i12_edited_record_updates_in_place(db, edit_runs):
+    d1, d2 = edit_runs["D1"], edit_runs["D2"]
+    assert d1.error is None and d2.error is None, f"{d1.error!r} / {d2.error!r}"
+    assert d1.after["silver"] == d1.before["silver"] + 2
+    assert d2.after["silver"] == d2.before["silver"], "edited record was inserted as a new row"
+
+    rows = _query_all(
+        db,
+        "SELECT transaction_id, subcategory, classification FROM silver.transactions WHERE source_record_id = %s",
+        (EDITED_RECORD_ID,),
+    )
+    assert len(rows) == 1
+    transaction_id, subcategory, classification = rows[0]
+    assert transaction_id == edit_runs["id_before"], "the edit changed the row's transaction_id"
+    assert subcategory == EDITED_TO
+    assert classification == "WANT", "classification was not refilled from the new subcategory"
+
+
+def test_i12_edit_is_audited_with_old_values(db, edit_runs):
+    rows = _query_all(
+        db,
+        "SELECT changed_by, old_values->>'subcategory', new_values->>'subcategory' "
+        "FROM metadata.transaction_audit WHERE transaction_id = %s AND change_type = 'UPDATE'",
+        (edit_runs["id_before"],),
+    )
+    assert rows == [("incremental_load_script", EDITED_FROM, EDITED_TO)]
+
+
+def test_i12_gold_follows_the_edit(db, edit_runs):
+    for t in GOLD_TABLES:
+        assert _scalar(db, f"SELECT COUNT(*) FROM {t}") == _scalar(db, COUNT_SQL["silver_expense"])
+        assert _scalar(
+            db,
+            f"SELECT g.subcategory FROM {t} g JOIN silver.transactions s USING (transaction_hash) "
+            "WHERE s.source_record_id = %s",
+            (EDITED_RECORD_ID,),
+        ) == EDITED_TO

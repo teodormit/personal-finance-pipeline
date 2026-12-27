@@ -33,7 +33,7 @@ FLAGS: dict[str, tuple[str, str]] = {
         ERROR, "two rows with the same date+amount+category+note: make one differ in the app (e.g. note ' #2'), "
                "otherwise the whole load fails on the UNIQUE constraint"),
     "RECORD_ALREADY_IN_SILVER": (
-        REVIEW, "this record was loaded before and edited in the app since: loading it adds a second silver row"),
+        REVIEW, "edited in the app since it was loaded: the load updates its silver row (old values kept in the audit log)"),
     "CROSS_OWNER_CARD": (
         REVIEW, "paid with the other owner's card: move it to that owner's account or delete the copy"),
     "INTERNAL_MOVE_AS_INCOME": (

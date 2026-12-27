@@ -62,7 +62,7 @@ flowchart LR
 ### Key Features
 
 - BudgetBakers API extraction (automated, no manual export needed)
-- Incremental loading (only new transactions inserted via hash deduplication)
+- Incremental loading: new transactions inserted, records edited in the app updated in place (audited), unchanged ones skipped
 - Idempotent pipeline (safe to re-run without duplicates)
 - Data quality validation (date parsing, null checks, row-count sanity)
 - Gold-layer analytics computed automatically on each load

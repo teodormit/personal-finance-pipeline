@@ -48,22 +48,18 @@ python scripts/run_pipeline.py --refresh-gold both
 ```
 
 ## Records Edited in the App After Loading
-Silver dedups on a hash of date + amount + category + note, so an edited record would load as a second row. Use the same month window in every step.
+Load the window that holds the edited records again. A record whose app id is already in silver updates its row in place; unchanged rows are skipped and gold is rebuilt (see `docs/02_DATA_CONTRACTS.md`, Record Identity).
 
-1. Dry run: the `RECORD_ALREADY_IN_SILVER` rows in the review CSV are the edited records (take their `source_record_id`).
+1. Dry run: the `RECORD_ALREADY_IN_SILVER` rows in the review CSV are the records that will update.
    ```bash
    python scripts/inspect_incremental_load.py --from-date 2026-11-01 --to-date 2026-12-01 --account-filter combined --save
    ```
-2. Delete the old versions (the audit trigger keeps them in `metadata.transaction_audit`):
-   ```sql
-   DELETE FROM silver.transactions WHERE source_record_id IN ('...', '...');
-   ```
-3. Load the same window. Unchanged rows are skipped; gold is rebuilt automatically.
+2. Load the same window.
    ```bash
    python scripts/run_pipeline.py --mode incremental --from-date 2026-11-01 --to-date 2026-12-01 --account-filter combined
    ```
 
-If step 3 fails, re-run it; until then the edited records are missing from silver.
+The old values are in `metadata.transaction_audit` (`changed_by = 'incremental_load_script'`). Rows loaded from files before 2025-08 have no app id, so an edit to one of them still loads as a second row; fix those by hand.
 
 ## When to Use Manual Gold Refresh
 - Category/classification remapping after historical rows already exist
