@@ -267,3 +267,20 @@ def write_sentinel(scratch: ScratchDB) -> None:
 
 def remove_scratch(scratch: ScratchDB) -> None:
     _docker("rm", "-f", scratch.container, check=False)
+
+
+def restore_dump(scratch: ScratchDB, dump: Path) -> None:
+    """Restore a pg_dump custom-format file into the scratch DB (restore drill).
+
+    Only reads the dump file. Ownership and grants are skipped: the scratch
+    server has none of the live roles, and the drill checks data, not ACLs.
+    """
+    _docker("cp", str(dump), f"{scratch.container}:/tmp/restore.dump")
+    proc = _docker(
+        "exec", scratch.container,
+        "pg_restore", "--no-owner", "--no-privileges", "--exit-on-error",
+        "-U", scratch.user, "-d", scratch.db, "/tmp/restore.dump",
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("pg_restore failed:\n" + proc.stderr.decode(errors="replace"))
