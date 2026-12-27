@@ -178,3 +178,47 @@ def derive_flags(df: pd.DataFrame, ctx: ReviewContext) -> pd.DataFrame:
     ]
     out["fix_hint"] = ["; ".join(FLAGS[f][1] for f in fl if FLAGS[f][1]) for fl in flag_lists]
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Source field drift (spec 010)
+# --------------------------------------------------------------------------- #
+# Row flags check values; this checks whole fields. When BudgetBakers stops
+# sending a field (payee went empty in 2026-06 and nobody noticed for six
+# months), its fill rate in the batch drops far below its recent history.
+DRIFT_FIELDS = (
+    "description", "payee", "payment_method", "account_name",
+    "currency", "category_id", "source_record_id",
+)
+# Fields the app is known to have stopped sending: reported, not flagged.
+ACCEPTED_EMPTY = {
+    "payee": "BudgetBakers API stopped sending it in 2026-06",
+    "payment_method": "BudgetBakers API stopped sending it in 2026-07",
+}
+MIN_DRIFT_ROWS = 20      # smaller batches are too noisy to judge
+MIN_BASELINE_FILL = 0.2  # a field rarely filled before can't "empty out"
+
+
+def fill_rate(series: pd.Series) -> float:
+    """Share of values that are neither null nor blank."""
+    if series.empty:
+        return 0.0
+    return float((series.notna() & series.astype(str).str.strip().ne("")).mean())
+
+
+def emptied_fields(batch: pd.DataFrame, baseline: dict[str, float]) -> list[tuple[str, float, float]]:
+    """Fields filled in recent silver but in under half as many batch rows.
+
+    `baseline` maps field -> fill rate in recent silver. Returns
+    (field, baseline rate, batch rate) for each emptied field.
+    """
+    if len(batch) < MIN_DRIFT_ROWS:
+        return []
+    out = []
+    for col, before in baseline.items():
+        if col in ACCEPTED_EMPTY or col not in batch.columns or before < MIN_BASELINE_FILL:
+            continue
+        now = fill_rate(batch[col])
+        if now < before / 2:
+            out.append((col, before, now))
+    return out

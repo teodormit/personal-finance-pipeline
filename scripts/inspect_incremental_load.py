@@ -76,6 +76,44 @@ def _print_df_summary(df: pd.DataFrame, label: str, show_head: int = 5):
         print(df.head(show_head).to_string())
 
 
+def _source_field_report(silver_df: pd.DataFrame, cur) -> None:
+    """Spec 010: flag source fields the app stopped filling.
+
+    Compares each field's fill rate in the whole incoming batch with the
+    365 days of silver before the batch starts. REVIEW only: a drift does not
+    make the load wrong, but it means data is silently going missing.
+    """
+    from psycopg2 import sql
+    from quality.review_checks import ACCEPTED_EMPTY, DRIFT_FIELDS, emptied_fields
+
+    start = pd.to_datetime(silver_df["transaction_date"]).min().date()
+    rates = sql.SQL(", ").join(
+        sql.SQL("avg((NULLIF(btrim({}::text), '') IS NOT NULL)::int)").format(sql.Identifier(c))
+        for c in DRIFT_FIELDS
+    )
+    cur.execute(
+        sql.SQL(
+            "SELECT {} FROM silver.transactions "
+            "WHERE transaction_date >= %s::date - 365 AND transaction_date < %s"
+        ).format(rates),
+        (start, start),
+    )
+    baseline = {c: float(v) for c, v in zip(DRIFT_FIELDS, cur.fetchone()) if v is not None}
+
+    print("\n--- Source fields (this batch vs the 365 days of silver before it) ---")
+    if not baseline:
+        print("  No silver history before this batch: nothing to compare.")
+        return
+    emptied = emptied_fields(silver_df, baseline)
+    for col, before, now in emptied:
+        print(f"  FIELD_EMPTIED (REVIEW) {col}: {before:.0%} filled before, {now:.0%} in this batch"
+              " -> the app may have stopped sending it; check scripts/inspect_api_output.py")
+    if not emptied:
+        print(f"  OK: no field emptied out ({len(baseline)} checked, batch of {len(silver_df):,} rows).")
+    for col, reason in ACCEPTED_EMPTY.items():
+        print(f"  accepted as empty: {col} ({reason})")
+
+
 def _preload_dq_report(silver_df: pd.DataFrame, new_mask, save_path=None) -> int | None:
     """Pre-load review queue (spec 007): capture-and-surface.
 
@@ -419,6 +457,9 @@ def main():
             print(f"\n  Duplicate hashes: {dup_hashes}")
 
         # Pre-load data-quality gate (scoped to the rows that would insert)
+        with db.connect() as conn:
+            _source_field_report(silver_df, conn.cursor())
+
         dq_errors = _preload_dq_report(silver_df, new_mask, save_path=(output_dir if args.save else None))
     except Exception as e:
         print(f"\n  Could not check dedup against DB: {e}")
