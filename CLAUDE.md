@@ -61,7 +61,7 @@ Extract → Transform (Pandas) → staging → bronze → silver → gold → Ta
 - `gold` — transaction-level intelligence: `gold.transaction_notability`, `gold.transaction_save_potential`
 - `metadata` — pipeline run logs (`metadata.pipeline_runs`) and the silver change log (`metadata.transaction_audit`)
 
-**Record identity (spec 008):** `transaction_id` is the warehouse key; `source_record_id` (app id) recognises a record loaded before; `transaction_hash` (SHA-256 of date + amount + subcategory + description) detects edits and is the only match for rows without an app id. Incremental loads insert new records, update edited ones in place (audited), skip unchanged ones. Gold is rebuilt from silver and joins on `transaction_hash`. Details: `docs/02_DATA_CONTRACTS.md`.
+**Record identity (spec 008):** `transaction_id` is the warehouse key; `source_record_id` (app id) recognises a record loaded before; `transaction_hash` (SHA-256 of date + amount + subcategory + description) detects edits and is the only match for rows without an app id. Incremental loads insert new records, update edited ones in place (audited), skip unchanged ones. Gold is rebuilt from silver and joins on `transaction_hash`. BudgetBakers subcategory spellings are translated to warehouse names by `ExpenseTransformer.SUBCATEGORY_ALIASES` before hashing (spec 009). Details: `docs/02_DATA_CONTRACTS.md`.
 
 **Gold refresh behavior:**
 - Incremental runs: upsert gold only for newly inserted expense hashes.

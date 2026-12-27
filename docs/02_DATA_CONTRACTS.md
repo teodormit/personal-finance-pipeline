@@ -16,6 +16,14 @@ How an incremental load treats each incoming row:
 
 If the app ever stops sending ids, loads fall back to hash-only matching (the pre-2026-12 behaviour) with no code change. Gold is rebuilt from silver on every load and joins on `transaction_hash`, so it follows edits automatically.
 
+## Subcategory Names (spec 009, 2026-12)
+The warehouse owns its subcategory names; BudgetBakers' spellings are translated on the way in. In May 2026 BudgetBakers replaced its category set, changing names **and** `category_id`s, so no source value is a stable key for a subcategory.
+
+- `ExpenseTransformer.SUBCATEGORY_ALIASES` maps each app spelling to the warehouse name, for every transaction type, **before the hash is built**. A rename in the app therefore changes neither the hash nor the history gold scores against.
+- Rule for the warehouse name: keep the spelling silver already holds; if it holds both, the older one (it carries the file-imported rows, which have no app id).
+- `silver.subcategory` can differ from what the app shows today (e.g. warehouse `Bar, cafe`, app `Bar cafe`). `category_id` is kept as delivered and is not a grouping key.
+- `silver.category_mapping` is keyed by the warehouse name. Its rows for app spellings (migrations 004/005/008/010) are no longer hit by new loads.
+
 ## Core Expectations by Layer
 
 ### Staging
