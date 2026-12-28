@@ -10,6 +10,7 @@ Verifies the deduplication contract — the core of incremental loading:
   - rows_skipped_duplicates and rows_loaded_silver are set correctly
   - _new_expense_hashes contains only EXPENSE rows (used to target gold refresh)
   - When all rows are duplicates, no insert is attempted (no crash)
+  - A record edited in the app (app id known, hash new) updates its row (spec 008)
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def test_load_silver_skips_existing_hashes(loader):
     conn = MagicMock()
     cursor = MagicMock()
     conn.cursor.return_value = cursor
-    cursor.fetchall.return_value = [("h_existing",)]
+    cursor.fetchall.return_value = [("h_existing", None)]  # (hash, app id)
 
     df = _df([
         {"transaction_hash": "h_existing", "transaction_type": "EXPENSE", "amount_abs_eur": 5.0},
@@ -103,7 +104,7 @@ def test_load_silver_all_duplicates_skips_insert(loader):
     conn = MagicMock()
     cursor = MagicMock()
     conn.cursor.return_value = cursor
-    cursor.fetchall.return_value = [("h1",), ("h2",)]
+    cursor.fetchall.return_value = [("h1", None), ("h2", None)]
 
     df = _df([
         {"transaction_hash": "h1", "transaction_type": "EXPENSE", "amount_abs_eur": 5.0},
@@ -158,3 +159,58 @@ def test_gold_refresh_wrappers_request_full_rebuild(loader):
 
     notab.assert_called_once_with(full=True)
     save.assert_called_once_with(full=True)
+
+
+# ---------------------------------------------------------------------------
+# Spec 008: a record edited in the app updates its silver row in place
+# ---------------------------------------------------------------------------
+def test_load_silver_updates_edited_record_instead_of_inserting(loader):
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value = cursor
+    cursor.fetchall.return_value = [("h_old", "rec-1"), ("h_same", "rec-2")]
+
+    df = _df([
+        {"transaction_hash": "h_edited", "source_record_id": "rec-1", "transaction_type": "EXPENSE"},
+        {"transaction_hash": "h_same",   "source_record_id": "rec-2", "transaction_type": "EXPENSE"},
+        {"transaction_hash": "h_new",    "source_record_id": "rec-3", "transaction_type": "EXPENSE"},
+        {"transaction_hash": "h_file",   "source_record_id": None,    "transaction_type": "EXPENSE"},
+    ])
+
+    with patch.object(loader, "_prepare_silver_df", side_effect=lambda d: d), \
+         patch.object(loader, "_update_edited_records", return_value=1) as mock_update, \
+         patch.object(loader, "_bulk_insert", return_value=2) as mock_insert:
+        loader._load_silver(df, conn)
+
+    assert mock_update.call_args.args[0]["transaction_hash"].tolist() == ["h_edited"]
+    assert mock_insert.call_args.args[0]["transaction_hash"].tolist() == ["h_new", "h_file"]
+    assert loader.run_stats["rows_skipped_duplicates"] == 1
+
+
+def test_update_edited_records_keys_on_app_id_and_audits(loader):
+    conn = MagicMock()
+    cursor = MagicMock()
+    conn.cursor.return_value = cursor
+    edited = _df([{"transaction_hash": "h_edited", "source_record_id": "rec-1",
+                   "subcategory": "Bar, cafe", "classification": None}])
+
+    with patch.object(loader, "_prepare_silver_df", side_effect=lambda d: d), \
+         patch("loaders.incremental_load.execute_batch") as mock_batch:
+        assert loader._update_edited_records(edited, conn) == 1
+
+    query, values = mock_batch.call_args.args[1], mock_batch.call_args.args[2]
+    assert query.startswith("UPDATE silver.transactions SET")
+    assert query.endswith("WHERE source_record_id = %s")
+    assert "category = NULL, classification = NULL, income_type = NULL" in query
+    assert values == [["h_edited", "Bar, cafe", "rec-1"]]
+
+    # Audit log on for the UPDATEs, back off afterwards.
+    sqls = [c.args[0] for c in cursor.execute.call_args_list]
+    assert "set_config('audit.suppress', 'off', true)" in sqls[0]
+    assert "set_config('audit.suppress', 'on', true)" in sqls[-1]
+
+
+def test_update_edited_records_noop_when_nothing_edited(loader):
+    conn = MagicMock()
+    assert loader._update_edited_records(_df([]), conn) == 0
+    conn.cursor.assert_not_called()

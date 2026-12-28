@@ -210,3 +210,36 @@ def test_input_frame_is_not_mutated():
     df = pd.DataFrame([row()])
     derive_flags(df, ReviewContext(mapping=MAPPING))
     assert "flags" not in df.columns
+
+
+# --------------------------------------------------------------------------- #
+# Spec 010: source field drift
+# --------------------------------------------------------------------------- #
+from quality.review_checks import MIN_DRIFT_ROWS, emptied_fields, fill_rate  # noqa: E402
+
+
+def _batch(n=MIN_DRIFT_ROWS, **cols):
+    return pd.DataFrame({k: (v * n)[:n] for k, v in cols.items()})
+
+
+def test_fill_rate_counts_blank_strings_as_empty():
+    assert fill_rate(pd.Series(["a", "", "  ", None])) == 0.25
+
+
+def test_field_that_emptied_is_flagged():
+    batch = _batch(description=[""], currency=["EUR"])
+    flagged = emptied_fields(batch, {"description": 0.9, "currency": 1.0})
+    assert flagged == [("description", 0.9, 0.0)]
+
+
+def test_partial_drop_above_half_is_not_flagged():
+    batch = _batch(description=["x", "x", ""])          # ~2/3 filled vs 0.9 before
+    assert emptied_fields(batch, {"description": 0.9}) == []
+
+
+def test_accepted_rarely_filled_and_small_batches_are_ignored():
+    batch = _batch(payee=[""], description=[""])
+    assert emptied_fields(batch, {"payee": 0.9}) == []             # known, accepted
+    assert emptied_fields(batch, {"description": 0.1}) == []       # rarely filled before
+    small = _batch(n=MIN_DRIFT_ROWS - 1, description=[""])
+    assert emptied_fields(small, {"description": 0.9}) == []       # too few rows

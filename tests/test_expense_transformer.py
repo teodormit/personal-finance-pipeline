@@ -237,6 +237,24 @@ def test_step4_unknown_type_becomes_none():
     assert pd.isna(df["transaction_type"].iloc[0])
 
 
+def test_step4_app_spelling_becomes_warehouse_name_for_any_type():
+    assert _after_steps_1_to_4(category="Bar cafe")["subcategory"].iloc[0] == "Bar, cafe"
+    assert _after_steps_1_to_4(category="Bar cafe", type="Income")["subcategory"].iloc[0] == "Bar, cafe"
+    assert _after_steps_1_to_4(category="Bar, cafe")["subcategory"].iloc[0] == "Bar, cafe"
+
+
+def test_aliases_point_at_names_that_are_not_aliases_themselves():
+    aliases = ExpenseTransformer.SUBCATEGORY_ALIASES
+    assert not set(aliases.values()) & set(aliases.keys())
+
+
+def test_rename_in_the_app_does_not_change_the_hash():
+    t = _transformer()
+    old = t.transform(_raw_df(category="Bar, cafe"))
+    new = t.transform(_raw_df(category="Bar cafe"))
+    assert old["transaction_hash"].iloc[0] == new["transaction_hash"].iloc[0]
+
+
 # ---------------------------------------------------------------------------
 # Step 5: convert_currencies
 # ---------------------------------------------------------------------------

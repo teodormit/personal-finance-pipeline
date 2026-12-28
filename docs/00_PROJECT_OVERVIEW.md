@@ -16,7 +16,7 @@ This warehouse is designed with a 30-year horizon. The current expense + income 
 - Unit tests cover both scoring transformers.
 
 ## What Is Production-Ready
-- Incremental ingestion with deduplication by `transaction_hash`.
+- Incremental ingestion: new records inserted, edited records updated in place by app id, unchanged skipped by `transaction_hash`.
 - Category/classification enrichment via `silver.category_mapping`.
 - Automated gold refresh after successful loads.
 - Metadata run logging to `metadata.pipeline_runs`.

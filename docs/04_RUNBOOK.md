@@ -48,22 +48,37 @@ python scripts/run_pipeline.py --refresh-gold both
 ```
 
 ## Records Edited in the App After Loading
-Silver dedups on a hash of date + amount + category + note, so an edited record would load as a second row. Use the same month window in every step.
+Load the window that holds the edited records again. A record whose app id is already in silver updates its row in place; unchanged rows are skipped and gold is rebuilt (see `docs/02_DATA_CONTRACTS.md`, Record Identity).
 
-1. Dry run: the `RECORD_ALREADY_IN_SILVER` rows in the review CSV are the edited records (take their `source_record_id`).
+1. Dry run: the `RECORD_ALREADY_IN_SILVER` rows in the review CSV are the records that will update.
    ```bash
    python scripts/inspect_incremental_load.py --from-date 2026-11-01 --to-date 2026-12-01 --account-filter combined --save
    ```
-2. Delete the old versions (the audit trigger keeps them in `metadata.transaction_audit`):
-   ```sql
-   DELETE FROM silver.transactions WHERE source_record_id IN ('...', '...');
-   ```
-3. Load the same window. Unchanged rows are skipped; gold is rebuilt automatically.
+2. Load the same window.
    ```bash
    python scripts/run_pipeline.py --mode incremental --from-date 2026-11-01 --to-date 2026-12-01 --account-filter combined
    ```
 
-If step 3 fails, re-run it; until then the edited records are missing from silver.
+The old values are in `metadata.transaction_audit` (`changed_by = 'incremental_load_script'`). Rows loaded from files before 2025-08 have no app id, so an edit to one of them still loads as a second row; fix those by hand.
+
+## When BudgetBakers Renames a Category
+The dry run flags the new spelling as `UNMAPPED_SUBCAT` (ERROR).
+
+1. Add one line to `SUBCATEGORY_ALIASES` in `src/transformers/expense_transformer.py`: `'<new app spelling>': '<warehouse name>'`.
+2. Dry run again: the flag is gone; rows loaded earlier under the new spelling show as `RECORD_ALREADY_IN_SILVER`.
+3. Load the window that holds them. They are relabelled in place (audited) and gold is rebuilt.
+
+A rename that only changes letter case (e.g. `Charges, fees`) hashes the same, so step 3 skips those rows: relabel them with a one-line audited migration (see migration 012).
+A genuinely new subcategory is not an alias: add it to `silver.category_mapping` with a migration instead.
+
+## When the Dry Run Reports FIELD_EMPTIED
+The dry run compares how often each source field (note, payee, account, currency, app ids, ...) is filled in the incoming batch with the 365 days of silver before it. `FIELD_EMPTIED` means a field dropped to under half its usual fill rate: usually BudgetBakers changed its API.
+
+1. Look at the raw API output: `python scripts/inspect_api_output.py --days 7`. Is the field gone, renamed, or moved?
+2. Renamed or moved: map the new name in `src/extractors/api_field_mapper.py`.
+3. Gone for good and you accept it: add it to `ACCEPTED_EMPTY` in `src/quality/review_checks.py` with the month it stopped.
+
+The flag is REVIEW: it does not block a `--strict` load.
 
 ## When to Use Manual Gold Refresh
 - Category/classification remapping after historical rows already exist
@@ -88,10 +103,15 @@ If step 3 fails, re-run it; until then the edited records are missing from silve
 ## Backup & Offsite Copy
 
 ### What runs automatically
-`scripts/backup.ps1` is registered in Windows Task Scheduler (weekly). Each run:
-1. `pg_dump` inside the Postgres container → custom-format `.dump` file in `backups/`
-2. Uploads the dump to Google Drive via rclone (`gdrive:Finance Backups/`)
-3. Purges local dumps older than 45 days
+`scripts/backup.ps1` runs after every successful load (`run_pipeline.py`, host only; spec 011) and weekly from Windows Task Scheduler (Sunday 21:00, only if you are logged on and Docker is running). Each run:
+1. `pg_dump` inside the Postgres container → custom-format `.dump` file in `backups/` (one per day; a second run the same day overwrites it)
+2. Uploads the dump to Google Drive via rclone (`gdrive:Finance Warehouse Backups/`)
+3. Purges local dumps older than 45 days, including manual `*_pre_*` safety dumps
+
+If the post-load backup fails, the load stays committed and `run_pipeline.py` prints a `[BACKUP] FAILED` banner.
+
+### Proving a backup restores
+`python scripts/check.py --tier 3` restores the newest dump in `backups/` into a throwaway Postgres and checks it: silver has rows, gold matches silver, no gold orphans, one row per app id, run and migration logs present. It only reads the dump file. A plain `python scripts/check.py` runs it too, after the code tiers.
 
 Run manually at any time:
 ```powershell

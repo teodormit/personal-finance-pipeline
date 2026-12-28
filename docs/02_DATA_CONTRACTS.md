@@ -1,8 +1,28 @@
 # Data Contracts
 
-## Canonical Business Key
-- `transaction_hash` (SHA-256) is the cross-layer dedupe and join key.
-- Generated from normalized date + amount + category + description components.
+## Record Identity (spec 008, 2026-12)
+Three columns, three jobs:
+
+| Column | What it is | Changes when |
+|---|---|---|
+| `transaction_id` | The warehouse's own key (`BIGSERIAL`). A silver row keeps it for life. | Never (only a full rebuild renumbers rows) |
+| `source_record_id` | The app's record id (API loads; `NULL` for file imports). Recognises a record loaded before. At most one silver row per id (unique index, migration 011). | The app reissues ids (not expected) |
+| `transaction_hash` | SHA-256 of date + amount + subcategory + note. A content fingerprint: detects edits, and is the only match for rows without an app id. | The record is edited, or its subcategory label changes |
+
+How an incremental load treats each incoming row:
+- Hash already in silver → unchanged, skipped.
+- App id in silver, hash not → edited in the app: its silver row is **updated in place** (same `transaction_id`); the old values go to `metadata.transaction_audit`.
+- Neither → new, inserted.
+
+If the app ever stops sending ids, loads fall back to hash-only matching (the pre-2026-12 behaviour) with no code change. Gold is rebuilt from silver on every load and joins on `transaction_hash`, so it follows edits automatically.
+
+## Subcategory Names (spec 009, 2026-12)
+The warehouse owns its subcategory names; BudgetBakers' spellings are translated on the way in. In May 2026 BudgetBakers replaced its category set, changing names **and** `category_id`s, so no source value is a stable key for a subcategory.
+
+- `ExpenseTransformer.SUBCATEGORY_ALIASES` maps each app spelling to the warehouse name, for every transaction type, **before the hash is built**. A rename in the app therefore changes neither the hash nor the history gold scores against.
+- Rule for the warehouse name: keep the spelling silver already holds; if it holds both, the older one (it carries the file-imported rows, which have no app id).
+- `silver.subcategory` can differ from what the app shows today (e.g. warehouse `Bar, cafe`, app `Bar cafe`). `category_id` is kept as delivered and is not a grouping key.
+- `silver.category_mapping` is keyed by the warehouse name. Its rows for app spellings (migrations 004/005/008/010) are no longer hit by new loads.
 
 ## Core Expectations by Layer
 
@@ -15,7 +35,7 @@
 - Keeps ingestion metadata (`ingestion_batch_id`, timestamps, source markers).
 
 ### Silver (`silver.transactions`)
-- One canonical analytical row per unique `transaction_hash`.
+- One analytical row per record: unique `transaction_hash`, and unique `source_record_id` where present.
 - Required analytical fields include:
   - `transaction_date`
   - `transaction_type`
@@ -46,5 +66,5 @@ Required conceptual fields:
 - Save-potential fallback for missing/unmapped classification defaults to NEED behavior.
 
 ## Idempotency Contract
-- Incremental silver load inserts only unknown `transaction_hash` values.
+- Incremental silver load inserts unknown records and updates edited ones (see Record Identity); re-running a window changes nothing.
 - Gold loaders use UPSERT on `transaction_hash`.
