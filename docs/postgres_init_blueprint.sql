@@ -603,6 +603,9 @@ COMMENT ON VIEW gold.pay_vs_prices IS
     '12-month growth in wages against my own inflation (both as fractions: 0.05 = 5%).';
 -- <<< spec 012
 
+-- Migration 014: furnishings booked under 'Collections' count as spending.
+UPDATE silver.category_mapping SET coicop_code = 'CP05' WHERE subcategory = 'Collections';
+
 -- -----------------------------------------------------------------------------
 -- 9. Grants - replace :admin_role with your Postgres role before running
 -- -----------------------------------------------------------------------------
