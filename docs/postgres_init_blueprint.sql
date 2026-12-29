@@ -122,6 +122,7 @@ INSERT INTO silver.category_mapping (subcategory, category, classification) VALU
     ('Food & Drinks',               'Food & Drinks',        'NEED'),
     ('Groceries',                   'Food & Drinks',        'NEED'),
     ('Bar, cafe',                   'Food & Drinks',        'WANT'),
+    ('Restaurants & fast food',     'Food & Drinks',        'WANT'),
     -- Housing
     ('Energy, utilities',           'Housing',              'MUST'),
     ('Maintenance, repairs',        'Housing',              'MUST'),
@@ -131,10 +132,12 @@ INSERT INTO silver.category_mapping (subcategory, category, classification) VALU
     ('Services',                    'Housing',              'MUST'),
     -- Income (classification NULL by design)
     ('Aliments',                    'Income',               NULL),
+    ('Aliments (Income)',           'Income',               NULL),
     ('Bonus, extra income',         'Income',               NULL),
     ('Checks, coupons',             'Income',               NULL),
     ('Dues & grants',               'Income',               NULL),
     ('Gifts',                       'Income',               NULL),
+    ('Income',                      'Income',               NULL),
     ('Interests, dividends',        'Income',               NULL),
     ('Investment income',           'Income',               NULL),
     ('Lending, renting',            'Income',               NULL),
@@ -142,11 +145,13 @@ INSERT INTO silver.category_mapping (subcategory, category, classification) VALU
     ('Refunds',                     'Income',               NULL),
     ('Refunds (tax, purchase)',     'Income',               NULL),
     ('Rental income',               'Income',               NULL),
+    ('Rental, income',              'Income',               NULL),
     ('Sale',                        'Income',               NULL),
     ('Wage, invoices',              'Income',               NULL),
     -- Investments
     ('Collections',                 'Investments',          'WANT'),
     ('Cryptocurrency',              'Investments',          'WANT'),
+    ('Fin. investments',            'Investments',          'WANT'),
     ('Financial investments',       'Investments',          'WANT'),
     ('Investments',                 'Investments',          'WANT'),
     ('Realty',                      'Investments',          'WANT'),
@@ -192,11 +197,13 @@ INSERT INTO silver.category_mapping (subcategory, category, classification) VALU
     ('Long distance',               'Transportation',       'NEED'),
     ('Public transport',            'Transportation',       'NEED'),
     ('Taxi',                        'Transportation',       'NEED'),
+    ('Transportation',              'Transportation',       'NEED'),
     -- Vehicle
     ('Fuel',                        'Vehicle',              'NEED'),
     ('Leasing',                     'Vehicle',              'NEED'),
     ('Parking',                     'Vehicle',              'NEED'),
     ('Rentals',                     'Vehicle',              'NEED'),
+    ('Vehicle',                     'Vehicle',              'NEED'),
     ('Vehicle insurance',           'Vehicle',              'NEED'),
     ('Vehicle maintenance',         'Vehicle',              'NEED')
 ON CONFLICT (subcategory) DO NOTHING;
@@ -412,7 +419,192 @@ CREATE TRIGGER trg_audit_transaction
     EXECUTE FUNCTION metadata.fn_audit_transaction_change();
 
 -- -----------------------------------------------------------------------------
--- 8. Grants - replace :admin_role with your Postgres role before running
+-- 8. Official prices and the 12-month comparison (spec 012)
+-- -----------------------------------------------------------------------------
+-- Word-for-word copy of the block in migration 013. Prices and account owners
+-- are filled by scripts/refresh_prices.py.
+-- >>> spec 012
+-- Official prices ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS silver.price_index (
+    coicop_code  VARCHAR(20)    NOT NULL,
+    month        DATE           NOT NULL CHECK (EXTRACT(DAY FROM month) = 1),
+    index_value  NUMERIC(10, 2) NOT NULL CHECK (index_value > 0),
+    released_at  TIMESTAMPTZ    NOT NULL,
+    PRIMARY KEY (coicop_code, month)
+);
+COMMENT ON TABLE silver.price_index IS
+    'Eurostat consumer price index (HICP), every category, latest release only. Replaced whole by scripts/refresh_prices.py, never patched: a new base year changes every value.';
+
+CREATE TABLE IF NOT EXISTS silver.account_owner (
+    account_name     VARCHAR(100) PRIMARY KEY,
+    owner            VARCHAR(50)  NOT NULL,
+    comparable_from  DATE
+);
+COMMENT ON TABLE silver.account_owner IS
+    'Account -> owner. Filled from the owners block of config/accounts.yaml by scripts/refresh_prices.py; edit it there, not here.';
+COMMENT ON COLUMN silver.account_owner.comparable_from IS
+    'First month this owner''s spending was recorded the way it is today. Earlier months cannot show behaviour. NULL = all months are comparable.';
+
+-- Which official price each subcategory follows -------------------------------
+ALTER TABLE silver.category_mapping
+    ADD COLUMN IF NOT EXISTS coicop_code VARCHAR(20)
+    CONSTRAINT chk_coicop_code CHECK (coicop_code ~ '^(TOTAL|EXCLUDED|CP[0-9]{2,6})$');
+COMMENT ON COLUMN silver.category_mapping.coicop_code IS
+    'Official price followed: a COICOP code (ECOICOP version 2), TOTAL = overall inflation, EXCLUDED = left out on purpose, NULL = not decided. App spellings can stay NULL: loads never use them (spec 009).';
+
+UPDATE silver.category_mapping m SET coicop_code = v.code
+FROM (VALUES
+    -- Food
+    ('Groceries', 'CP01'), ('Food & Drinks', 'CP111'), ('Bar, cafe', 'CP111'),
+    ('Restaurants & fast food', 'CP111'), ('Alcohol, tobacco', 'CP02'),
+    -- Vehicle and transport
+    ('Fuel', 'CP07222'),                                    -- petrol
+    ('Vehicle maintenance', 'CP0723'), ('Vehicle insurance', 'CP1214'), ('Parking', 'CP07241'),
+    ('Rentals', 'CP0724'), ('Vehicle', 'CP072'), ('Public transport', 'CP07321'),
+    ('Long distance', 'CP07321'), ('Taxi', 'CP07322'), ('Business trips', 'CP073'), ('Transportation', 'CP073'),
+    -- Home
+    ('Energy, utilities', 'CP045'), ('Rent', 'CP0411'), ('Services', 'CP0444'),
+    ('Maintenance, repairs', 'CP043'), ('Property insurance', 'CP1213'), ('Home, garden', 'CP05'),
+    -- Communication
+    ('Internet', 'CP0833'), ('Phone, cell phone', 'CP0832'), ('Postal services', 'CP0741'),
+    ('Software, apps, games', 'CP08392'), ('TV, Streaming', 'CP08392'), ('Electronics, accessories', 'CP081'),
+    -- Personal
+    ('Clothes & shoes', 'CP03'), ('Drug-store, chemist', 'CP1312'), ('Health and beauty', 'CP1312'),
+    ('Wellness, beauty', 'CP1313'), ('Jewels, accessories', 'CP132'),
+    ('Health care, doctor', 'CP062'),                       -- outpatient: CP06 follows a hospital fee
+    -- Leisure and learning
+    ('Active sport, fitness', 'CP0946'), ('Culture, sport events', 'CP096'), ('Pets, animals', 'CP0932'),
+    ('Stationary, tools', 'CP0974'), ('Education, development', 'CP10'),
+    -- Financial services
+    ('Charges, Fees', 'CP122'), ('Insurances', 'CP121'),
+    -- No good match: follow overall inflation. Holidays are here because CP112 is domestic hotels only.
+    ('Holiday, trips, hotels', 'TOTAL'), ('Books, audio, subscriptions', 'TOTAL'), ('Hobbies', 'TOTAL'),
+    ('Free time', 'TOTAL'), ('Charity, gifts', 'TOTAL'), ('Gifts, joy', 'TOTAL'), ('Life events', 'TOTAL'),
+    ('Kids', 'TOTAL'), ('Lottery, gambling', 'TOTAL'),
+    -- Not consumption
+    ('Child Support', 'EXCLUDED'), ('Loan, interests', 'EXCLUDED'), ('Mortgage', 'EXCLUDED'),
+    ('Leasing', 'EXCLUDED'), ('Taxes', 'EXCLUDED'), ('Fines', 'EXCLUDED'), ('Advisory', 'EXCLUDED')
+) AS v(subcategory, code)
+WHERE m.subcategory = v.subcategory;
+
+UPDATE silver.category_mapping SET coicop_code = 'EXCLUDED'
+WHERE category IN ('Income', 'Investments', 'Transfers', 'Other');
+
+-- View 1: this year against the same month last year --------------------------
+-- One row per owner, month and subcategory. Every euro column can be summed
+-- over any months and categories.
+CREATE OR REPLACE VIEW gold.spending_vs_last_year AS
+WITH prices_ready AS (      -- the last month that EVERY followed price has reached
+    SELECT min(COALESCE(last_month, DATE '1900-01-01')) AS month
+    FROM (SELECT m.coicop_code, max(p.month) AS last_month
+          FROM silver.category_mapping m
+          LEFT JOIN silver.price_index p USING (coicop_code)
+          WHERE m.coicop_code <> 'EXCLUDED'
+          GROUP BY m.coicop_code) c
+), loaded AS (              -- a month is full once we hold its last day, or anything later
+    SELECT a.owner,
+           (date_trunc('month', min(t.transaction_date) - 1) + interval '1 month')::date AS first_month,
+           (date_trunc('month', max(t.transaction_date) + 1) - interval '1 month')::date AS last_month
+    FROM silver.transactions t
+    JOIN silver.account_owner a USING (account_name)
+    GROUP BY a.owner
+), net AS (                 -- spending minus refunds
+    SELECT a.owner, a.comparable_from, date_trunc('month', t.transaction_date)::date AS month,
+           t.subcategory, m.coicop_code,
+           sum(CASE t.transaction_type WHEN 'EXPENSE' THEN t.amount_abs_eur ELSE -t.amount_abs_eur END) AS spent
+    FROM silver.transactions t
+    JOIN silver.account_owner a    USING (account_name)
+    JOIN silver.category_mapping m USING (subcategory)
+    WHERE m.coicop_code <> 'EXCLUDED'
+      AND (t.transaction_type = 'EXPENSE' OR t.income_type = 'REFUND')
+    GROUP BY 1, 2, 3, 4, 5
+), both_years AS (          -- each month's spending appears twice: as "this year", and a year later as "last year"
+    SELECT owner, comparable_from, month, subcategory, coicop_code, 0 AS last_year, spent AS this_year
+    FROM net
+    UNION ALL
+    SELECT owner, comparable_from, (month + interval '1 year')::date, subcategory, coicop_code, spent, 0
+    FROM net
+)
+SELECT b.owner, b.month, b.subcategory,
+       sum(b.last_year)                                   AS last_year,
+       sum(b.last_year * n.index_value  / y.index_value)  AS last_year_at_my_prices,
+       sum(b.last_year * tn.index_value / ty.index_value) AS last_year_at_official,
+       sum(b.this_year)                                   AS this_year,
+       bool_and(COALESCE(b.month - interval '1 year' >= b.comparable_from, true)) AS comparable
+FROM both_years b
+JOIN loaded l USING (owner)
+JOIN prices_ready r        ON b.month <= r.month
+JOIN silver.price_index n  ON n.coicop_code  = b.coicop_code AND n.month  = b.month
+JOIN silver.price_index y  ON y.coicop_code  = b.coicop_code AND y.month  = b.month - interval '1 year'
+JOIN silver.price_index tn ON tn.coicop_code = 'TOTAL'       AND tn.month = b.month
+JOIN silver.price_index ty ON ty.coicop_code = 'TOTAL'       AND ty.month = b.month - interval '1 year'
+WHERE b.month BETWEEN l.first_month + interval '1 year' AND l.last_month
+GROUP BY b.owner, b.month, b.subcategory;
+COMMENT ON VIEW gold.spending_vs_last_year IS
+    'Spending after refunds against the same month a year earlier, with last year repriced at my categories'' prices and at official inflation. Single months are noisy: read gold.spending_12_months.';
+
+-- View 2: the same over the 12 months ending in `month` -------------------------
+-- last_year + my_prices + my_choices = this_year, always.
+-- My inflation at any level = sum(my_prices) / sum(last_year).
+CREATE OR REPLACE VIEW gold.spending_12_months AS
+WITH monthly AS MATERIALIZED (   -- work view 1 out once, not once per month
+    SELECT * FROM gold.spending_vs_last_year
+), months AS (
+    SELECT owner, month, min(month) OVER (PARTITION BY owner) AS first_month
+    FROM (SELECT DISTINCT owner, month FROM monthly) d
+)
+SELECT w.owner, w.month, v.subcategory,
+       sum(v.last_year)                                               AS last_year,
+       sum(v.last_year_at_my_prices - v.last_year)                    AS my_prices,
+       sum(v.last_year_at_official  - v.last_year)                    AS official_prices,
+       sum(v.this_year - v.last_year_at_my_prices)                    AS my_choices,
+       sum(v.this_year)                                               AS this_year,
+       count(*) FILTER (WHERE v.this_year > v.last_year_at_my_prices) AS months_higher,
+       bool_and(v.comparable)                                         AS comparable
+FROM months w
+JOIN monthly v
+  ON v.owner = w.owner AND v.month BETWEEN w.month - interval '11 months' AND w.month
+WHERE w.month >= w.first_month + interval '11 months'
+GROUP BY w.owner, w.month, v.subcategory;
+COMMENT ON VIEW gold.spending_12_months IS
+    'The view to read and chart: 12 months ending in month against the 12 before, split into prices and my own choices (more, better or different).';
+
+-- View 3: does pay keep up? -----------------------------------------------------
+CREATE OR REPLACE VIEW gold.pay_vs_prices AS
+WITH pay AS (
+    SELECT a.owner, date_trunc('month', t.transaction_date)::date AS month, sum(t.amount_abs_eur) AS pay
+    FROM silver.transactions t
+    JOIN silver.account_owner a USING (account_name)
+    WHERE t.transaction_type = 'INCOME' AND t.subcategory = 'Wage, invoices'
+    GROUP BY 1, 2
+), price AS (
+    SELECT owner, month,
+           sum(my_prices)       / NULLIF(sum(last_year), 0) AS my_inflation,
+           sum(official_prices) / NULLIF(sum(last_year), 0) AS official_inflation,
+           sum(this_year)                                   AS spent,
+           bool_and(comparable)                             AS comparable
+    FROM gold.spending_12_months
+    GROUP BY owner, month
+), joined AS (
+    SELECT p.owner, p.month, p.my_inflation, p.official_inflation, p.spent, p.comparable,
+           sum(y.pay) FILTER (WHERE y.month >  p.month - interval '12 months') AS pay_now,
+           sum(y.pay) FILTER (WHERE y.month <= p.month - interval '12 months') AS pay_before
+    FROM price p
+    LEFT JOIN pay y ON y.owner = p.owner AND y.month > p.month - interval '24 months' AND y.month <= p.month
+    GROUP BY 1, 2, 3, 4, 5, 6
+)
+SELECT owner, month, my_inflation, official_inflation,
+       pay_now / NULLIF(pay_before, 0) - 1                      AS pay_growth,
+       pay_now / NULLIF(pay_before, 0) / (1 + my_inflation) - 1 AS real_pay_growth,
+       spent / NULLIF(pay_now, 0)                               AS spending_share_of_pay,
+       comparable
+FROM joined;
+COMMENT ON VIEW gold.pay_vs_prices IS
+    '12-month growth in wages against my own inflation (both as fractions: 0.05 = 5%).';
+-- <<< spec 012
+
+-- -----------------------------------------------------------------------------
+-- 9. Grants - replace :admin_role with your Postgres role before running
 -- -----------------------------------------------------------------------------
 GRANT ALL PRIVILEGES ON ALL TABLES    IN SCHEMA staging,  bronze, silver, gold, metadata TO :admin_role;
 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA staging,  bronze, silver, gold, metadata TO :admin_role;

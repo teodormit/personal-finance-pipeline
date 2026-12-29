@@ -99,7 +99,15 @@ Three signals combined into a weighted composite score:
 
 Labels: High Save Potential (>= 5), Medium (>= 3), Low (>= 1), Minimal (< 1).
 
-Both gold tables refresh **automatically** after each pipeline load (incremental for new hashes, full on initial load). Manual full rebuilds are available via standalone scripts.
+### Same Life, Today's Prices (`gold.spending_12_months`, `gold.pay_vs_prices`)
+
+Answers: **"My spending changed. Was it prices, or was it me?"**
+
+Reprices last year's spending with official Eurostat prices per category, then splits every change into prices and my own choices. Also shows whether pay keeps up with my own inflation. Prices refresh after each load. How to read it, example queries and Tableau sheets: [Model 3 in docs/03_SCORING_MODELS.md](docs/03_SCORING_MODELS.md#model-3-same-life-todays-prices-spec-012).
+
+### Refresh
+
+Both scoring tables refresh **automatically** after each pipeline load (incremental for new hashes, full on initial load). Manual full rebuilds are available via standalone scripts.
 
 ---
 
@@ -295,6 +303,7 @@ python -m pytest tests/ -v
 
 - Connect to `silver.transactions` for the analytics base
 - Join `gold.transaction_notability` and `gold.transaction_save_potential` on `transaction_hash` to bring in the scoring columns
+- Add `gold.spending_12_months` and `gold.pay_vs_prices` as separate data sources (don't join them)
 - Load your data into the sample dashboard, or build your own views on top of these tables
 - Refresh the extract after each pipeline run
 

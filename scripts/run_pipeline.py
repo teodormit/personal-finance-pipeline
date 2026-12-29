@@ -52,6 +52,23 @@ def _backup_after_load() -> None:
         print("!" * 70)
 
 
+def _refresh_prices_after_load() -> None:
+    """Refresh official prices and print the 12-month result (spec 012).
+
+    Runs as its own process with a time limit, so a slow or broken Eurostat can
+    never hold up or undo a load. Old prices stay until the next refresh.
+    """
+    script = Path(__file__).resolve().parent / "refresh_prices.py"
+    print("\n[PRICES] Refreshing official prices...", flush=True)
+    try:
+        ok = subprocess.run([sys.executable, str(script)], timeout=120).returncode == 0
+    except subprocess.TimeoutExpired:
+        ok = False
+    if not ok:
+        print("[PRICES] Not refreshed; the load is fine. "
+              "Try again any time: python scripts/refresh_prices.py")
+
+
 def _preflight_db_check():
     """Verify DB connection and required schemas exist. Fail fast if not."""
     from utils.db_connector import get_db_connector
@@ -220,6 +237,7 @@ Examples:
         success = loader.load()
 
     if success:
+        _refresh_prices_after_load()
         _backup_after_load()
     sys.exit(0 if success else 1)
 
