@@ -80,6 +80,27 @@ The dry run compares how often each source field (note, payee, account, currency
 
 The flag is REVIEW: it does not block a `--strict` load.
 
+## Official Prices (spec 012)
+Every successful load refreshes Eurostat prices and prints the 12-month result, before the backup. To run it alone:
+```bash
+python scripts/refresh_prices.py            # safe at any time
+python scripts/refresh_prices.py --dry-run  # fetch and check, store nothing
+```
+If Eurostat is down, the old prices stay and the load is unaffected. New figures normally appear 15-18 days after a month ends; January's come out in late February.
+
+The lines starting with `!` say what to fix:
+
+| Message | What to do |
+|---|---|
+| `Price code X ends in ...` | Eurostat stopped or delayed that category, and the whole result waits for it. Give those subcategories another code with a small migration. |
+| `'X' has no price code` | A new subcategory. Set its `coicop_code` with a small migration, or `EXCLUDED` if it isn't spending. |
+| `account(s) have no owner` | Add the account under `owners` in `config/accounts.yaml`, then run the script. **A new bank account goes in two places: `presets` and `owners`.** |
+| `Prices are old` | Eurostat may have moved the dataset. Check the URL at the top of the script. A new classification reuses old code numbers for other things, so review the whole match. |
+
+Changing a silver column that the gold views use (`amount_abs_eur`, `subcategory`, `transaction_date`, `account_name`, ...) fails until the views are dropped. Drop and recreate them in the same migration; the SQL is in migration 013 and in the blueprint. `DROP ... CASCADE` on a silver table removes the views without an error.
+
+In Tableau, don't join the three views to each other: Postgres may work one out again for every row of the other. Use one view per data source.
+
 ## When to Use Manual Gold Refresh
 - Category/classification remapping after historical rows already exist
 - Score formula updates

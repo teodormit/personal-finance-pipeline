@@ -24,6 +24,30 @@ The warehouse owns its subcategory names; BudgetBakers' spellings are translated
 - `silver.subcategory` can differ from what the app shows today (e.g. warehouse `Bar, cafe`, app `Bar cafe`). `category_id` is kept as delivered and is not a grouping key.
 - `silver.category_mapping` is keyed by the warehouse name. Its rows for app spellings (migrations 004/005/008/010) are no longer hit by new loads.
 
+## Official Prices and the 12-Month Comparison (spec 012, 2026-12)
+One question: what would last year's spending cost at today's prices, and is the rest of the change prices or my own choices?
+
+**The formula, per month and subcategory**
+- Spending = expenses minus refunds (`income_type = 'REFUND'` in the same subcategory).
+- Last year at today's prices = last year's spending × price index now ÷ price index a year ago.
+- `my_prices` = that amount − last year. `my_choices` = this year − that amount: more, better or different, which the data can't tell apart.
+- `last_year + my_prices + my_choices = this_year`, always. My inflation at any level = `SUM(my_prices) / SUM(last_year)`.
+
+| Object | One row per | Rule |
+|---|---|---|
+| `silver.price_index` | COICOP code and month | Eurostat HICP for Bulgaria, latest release only. Replaced whole, never patched, because a new base year changes every value. |
+| `silver.account_owner` | account | Filled from `owners` in `config/accounts.yaml`; rows are added and updated, never deleted. |
+| `silver.category_mapping.coicop_code` | subcategory | A price code, `TOTAL` (overall inflation), `EXCLUDED` (left out on purpose) or `NULL` (undecided). |
+| `gold.spending_vs_last_year` | owner, month, subcategory | Every euro column can be summed. Single months are noisy. |
+| `gold.spending_12_months` | owner, month, subcategory | The 12 months ending in `month`. Read and chart this one. |
+| `gold.pay_vs_prices` | owner, month | Wage growth against my own inflation, as fractions. |
+
+**When a month appears:** every followed price code has reached it, and the owner's data holds its last day or later. A missing price holds the result back instead of lowering it.
+
+**`comparable`:** false when any part of the comparison is older than the owner's `comparable_from`. Prices are still valid there; `my_choices` is not.
+
+**Left out on purpose:** money that isn't everyday consumption, such as loans, support, taxes, transfers, savings and investments. The full list is every subcategory marked `EXCLUDED`.
+
 ## Core Expectations by Layer
 
 ### Staging

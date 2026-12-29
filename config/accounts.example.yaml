@@ -60,6 +60,11 @@ presets:
 # accounts and the last 4 digits of their payment cards. Used to flag a row
 # paid with one owner's card but recorded in the other owner's account.
 # Leave it out and the card check is skipped.
+#
+# scripts/refresh_prices.py (spec 012) uses the same block to tell whose
+# spending is whose. comparable_from (optional) is the first month recorded the
+# way you record today, e.g. when a bank feed replaced hand-typed rows. Earlier
+# months still show prices, but not "your choices".
 # -----------------------------------------------------------------------------
 owners:
   me:
@@ -70,9 +75,11 @@ owners:
       - "Revolut - Me - EUR"
       - "Mobile Pay"
     cards: ["1111"]
+    comparable_from: 2025-01-01
   partner:
     accounts:
       - "Partner - My Bank EUR"
       - "Partner - Cash"
       - "Partner - Revolut - EUR"
     cards: ["2222"]
+    comparable_from: 2025-01-01

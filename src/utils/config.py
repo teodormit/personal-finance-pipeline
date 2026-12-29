@@ -73,7 +73,7 @@ def load_account_presets() -> dict:
 
 
 def load_owners() -> dict:
-    """Return the optional ``owners:`` block (spec 007 review checks).
+    """Return the optional ``owners:`` block (spec 007 review checks, spec 012 prices).
 
     Same file resolution as load_account_presets, without the fallback notice.
     Structure::
@@ -82,6 +82,7 @@ def load_owners() -> dict:
           <owner>:
             accounts: [ ... ]        # account display names
             cards: [ "1234" ]        # last 4 digits of that owner's cards
+            comparable_from: 2025-01-01  # optional (spec 012): first month recorded as today
 
     Returns {} when the block is missing, so owner-based checks are skipped.
     """
