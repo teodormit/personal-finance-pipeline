@@ -35,6 +35,9 @@ data/inspection/*
 data/workbooks/
 *.twbx
 
+# Tableau workbooks, screenshots and plans: real names, account numbers, transactions
+frontend/
+
 # Standalone analysis scripts working on personal data
 data_check_scripts/
 # Cursor state files
